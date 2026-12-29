@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Order Desk</title>
+<style>
+:root{color-scheme:light;--ink:#14302b;--bg:#f3f6f4;--card:#fff;--line:#c9d6d0;--go:#0b6e4f;--due:#a3341f}
+*{box-sizing:border-box}body{margin:0;font:16px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:10px 16px;display:flex;justify-content:space-between}
+nav{display:flex;overflow-x:auto;gap:4px;padding:8px;background:var(--card);border-bottom:1px solid var(--line)}
+main{max-width:960px;margin:auto;padding:16px}
+button,input,select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button{cursor:pointer;white-space:nowrap}button.go,nav .on{background:var(--go);color:#fff}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin-bottom:16px}label{display:grid;font-size:14px}
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);margin-bottom:16px}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.due{color:var(--due);font-weight:700}.stats{display:flex;flex-wrap:wrap;gap:24px;margin-bottom:16px}.stats b{display:block;font-size:26px}
+</style>
+<header><b>Order Desk</b><button id="out" hidden>Log out</button></header><nav id="nav"></nav><p id="msg" role="status" style="text-align:center"></p><main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script>
+const sb=window.supabase.createClient(CONFIG.url,CONFIG.key);
+let token,S,tab='Dashboard',edit={},cart=[],rid='',note='',cid=newId();
+function newId(){return Date.now().toString(36)+Math.random().toString(36).slice(2)}
+const $=q=>document.querySelector(q),esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),rs=p=>'₹'+Number(p).toLocaleString('en-IN',{maximumFractionDigits:2});
+async function q(p){const{data,error}=await p;if(error)throw Object.assign(Error({'23505':'That mobile number or product name already exists','23514':'Check the values: mobile needs 10 digits and amounts cannot be negative','22P02':'Fill in all the number fields','23502':'Fill in all the required fields'}[error.code]||error.message),{code:error.code});return data}
+const when=d=>new Date(d).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',dateStyle:'medium',timeStyle:'short'});
+async function api(path,b){
+  if(path==='login'){await q(sb.auth.signInWithPassword({email:b.username,password:b.password}));return{token:'on'}}
+  if(path==='order')return{id:await q(sb.rpc('place_order',{p_client:b.client_id,p_retailer:+b.retailer_id,p_items:b.items,p_note:b.note}))};
+  if(path==='status')return q(sb.rpc('set_status',{p_id:+b.id,p_status:b.status}));
+  if(path==='salesman')return q(sb.from('profiles').update({active:!!b.active}).eq('id',b.id).select().single());
+  if(path==='payment'){try{await q(sb.from('payments').insert({client_id:b.client_id,retailer_id:b.retailer_id,amount:b.amount,mode:b.mode}))}catch(e){if(e.code!=='23505')throw e}return}
+  if(path==='retailer'||path==='product'){const{id,...v}=b,t=sb.from(path+'s');return q((id?t.update(v).eq('id',id):t.insert(v)).select().single())}
+  const{data:{session}}=await sb.auth.getSession();if(!session){token='';login();throw Error('Please log in again')}
+  const me=await q(sb.from('profiles').select('*').eq('id',session.user.id).single());
+  if(!me.active){await sb.auth.signOut();token='';login();throw Error('This account is not activated yet. Ask the distributor.')}
+  const[people,retailers,products,orders,payments,report]=await Promise.all([
+    q(sb.from('profiles').select('*')),q(sb.from('balances').select('*').order('shop')),q(sb.from('products').select('*').order('name')),
+    q(sb.from('orders').select('*,retailers(shop),profiles(name),items(qty,total,products(name))').order('id',{ascending:false}).limit(200)),
+    q(sb.from('payments').select('*,retailers(shop)').order('id',{ascending:false}).limit(100)),
+    q(sb.from('report').select('*').order('month',{ascending:false}))]);
+  return{user:me,retailers,products,report,salesmen:people.filter(p=>p.role==='salesman'),
+    orders:orders.map(o=>({...o,shop:o.retailers?.shop,salesman:o.profiles?.name||'',created:when(o.created),items:o.items.map(i=>({...i,name:i.products?.name}))})),
+    payments:payments.map(p=>({...p,shop:p.retailers?.shop,created:when(p.created)}))};
+}
+const say=m=>$('#msg').textContent=m;
+const table=(h,rows)=>`<div class="wrap"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')||`<tr><td colspan="${h.length}">Nothing here yet.</td></tr>`}</table></div>`;
+const options=(list,key,sel)=>'<option value="">Choose</option>'+list.map(x=>`<option value="${x.id}" ${x.id==sel?'selected':''}>${esc(x[key])}</option>`).join('');
+const field=(n,l,v='',type='text')=>`<label>${l}<input name="${n}" type="${type}" value="${esc(v)}" ${type==='number'?'min="0" step="any"':''}></label>`;
+const active=v=>`<label>Status<select name="active"><option value="1">Active</option><option value="0" ${v===false?'selected':''}>Inactive</option></select></label>`;
+const form=(act,html,btn)=>`<form data-act="${act}">${edit.id?`<input type="hidden" name="id" value="${edit.id}">`:''}${html}<button class="go">${btn}</button></form>`;
+const editBtn=(k,x)=>`<button data-edit="${k}:${x.id}">Edit</button>`;
+function login(){$('#nav').innerHTML='';$('#out').hidden=true;$('#app').innerHTML='<form data-act="login">'+field('username','Email','','email')+field('password','Password','','password')+'<button class="go">Log in</button></form>'}
+function orders(list){const adm=S.user.role==='admin',nx={Pending:'Approved',Approved:'Processing',Processing:'Dispatched',Dispatched:'Delivered'};
+  return table(['Order','Retailer','Items','Total','Status'],list.map(o=>[`#${o.id}<br><small>${o.created}<br>${esc(o.salesman)}</small>`,esc(o.shop),o.items.map(i=>esc(i.name)+' × '+i.qty).join('<br>')+(o.note?`<br><small>${esc(o.note)}</small>`:''),rs(o.total),o.status+(adm&&nx[o.status]?`<br><button data-st="${nx[o.status]}" data-id="${o.id}">Mark ${nx[o.status]}</button>`:'')+(adm&&nx[o.status]&&o.status!=='Dispatched'?` <button data-st="Cancelled" data-id="${o.id}">Cancel order</button>`:'')]))}
+const views={
+Dashboard(){const due=S.retailers.reduce((a,r)=>a+Number(r.outstanding),0),n=s=>S.orders.filter(o=>s.includes(o.status)).length,low=S.products.filter(p=>p.active&&p.stock<=p.min_stock);
+  return `<div class="stats"><div>Outstanding<b class="due">${rs(due)}</b></div><div>Pending orders<b>${n(['Pending'])}</b></div><div>To dispatch<b>${n(['Approved','Processing'])}</b></div><div>Low stock products<b>${low.length}</b></div></div>`+orders(S.orders.slice(0,10))},
+'New order'(){const list=S.products.filter(p=>p.active);let sum=0;
+  const rows=cart.map((c,i)=>{const p=S.products.find(x=>x.id==c.product_id),t=Math.round(p.price*c.qty*(100+Number(p.gst)))/100;sum+=t;return[esc(p.name),c.qty,rs(t),`<button data-rm="${i}">Remove</button>`]});
+  return `<form data-act="add"><label>Retailer<select id="rid">${options(S.retailers.filter(r=>r.active),'shop',rid)}</select></label><label>Product<select name="product_id">${options(list,'name')}</select></label>${field('qty','Quantity','','number')}<button>Add product</button></form>`+table(['Product','Qty','With GST',''],rows)+`<p><b>Total ${rs(sum)}</b></p><label>Note<input id="note" value="${esc(note)}"></label><p><button class="go" id="place">Place order</button></p>`},
+Orders:()=>orders(S.orders),
+Dispatch:()=>orders(S.orders.filter(o=>['Approved','Processing','Dispatched'].includes(o.status))),
+Retailers(){const adm=S.user.role==='admin',e=edit;return(adm?form('retailer',field('shop','Shop name',e.shop)+field('owner','Owner',e.owner)+field('mobile','Mobile',e.mobile)+field('address','Address',e.address)+field('gstin','GSTIN',e.gstin)+`<label>Salesman<select name="salesman_id">${options(S.salesmen,'name',e.salesman_id)}</select></label>`+field('credit_limit','Credit limit ₹',e.id?e.credit_limit:'','number')+field('opening','Opening balance ₹',e.id?e.opening:0,'number')+active(e.active),'Save retailer'):'')+table(['Shop','Mobile','Limit','Outstanding',''],S.retailers.map(r=>[`RET${r.id} ${esc(r.shop)}<br><small>${esc(r.owner)}${r.active?'':' (inactive)'}</small>`,esc(r.mobile),rs(r.credit_limit),`<span class="due">${rs(r.outstanding)}</span>`,adm?editBtn('retailers',r):'']))},
+Products(){const e=edit;return form('product',field('name','Name',e.name)+field('unit','Unit',e.unit)+field('price','Selling price ₹ before GST',e.id?e.price:'','number')+field('gst','GST %',e.gst,'number')+field('stock','Stock',e.stock,'number')+field('min_stock','Minimum stock',e.min_stock,'number')+active(e.active),'Save product')+table(['Product','Price','GST','Stock',''],S.products.map(p=>[esc(p.name)+(p.active?'':' (inactive)'),rs(p.price)+' / '+esc(p.unit),p.gst+'%',p.stock<=p.min_stock?`<span class="due">${p.stock} low</span>`:p.stock,editBtn('products',p)]))},
+Payments(){return form('payment',`<label>Retailer<select name="retailer_id">${options(S.retailers,'shop')}</select></label>`+field('amount','Amount ₹','','number')+'<label>Mode<select name="mode"><option>Cash</option><option>UPI</option><option>Bank transfer</option></select></label>','Record payment')+table(['Receipt','Date','Retailer','Mode','Amount'],S.payments.map(p=>['#'+p.id,p.created,esc(p.shop),esc(p.mode),rs(p.amount)]))},
+Salesmen(){return '<p>Add a salesman in Supabase under Authentication, Users. Then activate the account here.</p>'+table(['Name',''],S.salesmen.map(s=>[esc(s.name),`<button data-user="${s.id}" data-on="${s.active?0:1}">${s.active?'Deactivate':'Activate'}</button>`]))},
+Report:()=>table(['Month','Salesman','Orders','Retailers ordering','Booked','Delivered','Cancelled'],S.report.map(r=>[r.month,esc(r.name),r.orders,r.retailers,rs(r.booked),rs(r.delivered),r.cancelled]))
+};
+function draw(){const tabs=S.user.role==='admin'?['Dashboard','Orders','Dispatch','Retailers','Products','Payments','Salesmen','Report']:['New order','Orders','Retailers','Report'];
+  if(!tabs.includes(tab))tab=tabs[0];$('#out').hidden=false;$('#nav').innerHTML=tabs.map(t=>`<button data-tab="${t}" class="${t===tab?'on':''}">${t}</button>`).join('');$('#app').innerHTML=views[tab]()}
+async function load(){S=await api('state');draw()}
+const act=async f=>{try{say('');await f()}catch(e){say(e.message)}};
+document.onsubmit=e=>{e.preventDefault();const f=e.target,a=f.dataset.act,b=Object.fromEntries(new FormData(f));act(async()=>{
+  if(a==='login'){token=(await api('login',b)).token;cart=[];rid=note='';edit={};await load()}
+  else if(a==='add'){const q=Number(b.qty);if(!b.product_id||!Number.isInteger(q)||q<1)throw Error('Choose a product and a whole quantity');const c=cart.find(x=>x.product_id==b.product_id);if(c)c.qty+=q;else cart.push({product_id:b.product_id,qty:q});draw()}
+  else{const btn=f.querySelector('.go');btn.disabled=true;try{if(a==='payment')b.client_id=cid;await api(a,b);cid=newId();edit={};await load();say('Saved')}finally{btn.disabled=false}}})};
+document.oninput=e=>{if(e.target.id==='rid')rid=e.target.value;if(e.target.id==='note')note=e.target.value};
+document.onclick=e=>{const t=e.target.closest('button');if(!t)return;const d=t.dataset;act(async()=>{
+  if(t.id==='out'){token='';sb.auth.signOut();cart=[];login()}
+  else if(d.tab){tab=d.tab;edit={};await load()}
+  else if(d.edit){const[k,id]=d.edit.split(':');edit=S[k].find(x=>x.id==id);draw();scrollTo(0,0)}
+  else if(d.rm){cart.splice(d.rm,1);draw()}
+  else if(d.st){t.disabled=true;try{await api('status',{id:d.id,status:d.st})}finally{await load()}}
+  else if(d.user){await api('salesman',{id:d.user,active:+d.on});await load()}
+  else if(t.id==='place'){t.disabled=true;try{const r=await api('order',{client_id:cid,retailer_id:rid,items:cart,note});cid=newId();cart=[];rid=note='';await load();say('Order #'+r.id+' placed')}finally{t.disabled=false}}})};
+setInterval(()=>{if(token&&S&&['Dashboard','Orders','Dispatch'].includes(tab))load().catch(e=>say(e.message))},5000);
+login();sb.auth.getSession().then(({data})=>{if(data.session){token='on';act(load)}});
+</script></html>
